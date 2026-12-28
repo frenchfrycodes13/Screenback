@@ -20,4 +20,4 @@ A free screen replay recorder for Windows. It keeps a rolling buffer of your scr
 Recordings stay on your computer. See PRIVACY_POLICY.md.
 
 ## License
-Copyright (C) 2026 frenchfrycodes13. GNU General Public License version 3; see LICENSE.txt. Third-party notices are in the legal folder.
+Copyright (C) 2026 FrenchFryCodes. GNU General Public License version 3; see LICENSE.txt. Third-party notices are in the legal folder.

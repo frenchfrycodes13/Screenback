@@ -1,7 +1,7 @@
 # Screenback Privacy Policy
 
 Effective date: December 26, 2026
-Publisher: frenchfrycodes13
+Publisher: FrenchFryCodes
 Contact: frenchfrycodes@gmail.com
 
 ## What Screenback records
