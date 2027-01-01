@@ -1503,6 +1503,10 @@ class Screenback(QWidget):
         self.log_file = None
         self.recording_started_at = None
         self.encoder = None
+        # ddagrab does not make the mouse pointer flicker. gdigrab is
+        # the backup for PCs where ddagrab doesn't work.
+        self.capture = "ddagrab"
+        self.quick_stops = 0
         self.encoder_choices = {}  # (fps, resolution) -> encoder
         self.failed_encoders = set()
         self.save_thread = None
@@ -2054,58 +2058,80 @@ class Screenback(QWidget):
 
         return "scale=trunc(iw/2)*2:trunc(ih/2)*2"
 
+    def capture_input(self):
+        if self.capture == "ddagrab":
+            return [
+                "-f", "lavfi",
+                "-i",
+                f"ddagrab=framerate={self.fps},hwdownload,format=bgra",
+            ]
+
+        return [
+            "-f", "gdigrab",
+            "-framerate", str(self.fps),
+            "-i", "desktop",
+        ]
+
+    def encoder_works(self, name, options):
+        """Record a few real frames to see if this combination works."""
+        try:
+            result = subprocess.run(
+                [
+                    FFMPEG, "-y",
+                    *self.capture_input(),
+                    "-frames:v", "10",
+                    "-vf", self.screen_filter(),
+                    "-c:v", name,
+                    *options,
+                    "-f", "null", "-",
+                ],
+                capture_output=True,
+                timeout=10,
+                creationflags=NO_CONSOLE,
+            )
+
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+
+        return result.returncode == 0
+
     def choose_encoder(self):
         """Find a graphics card encoder that really works on this PC."""
-        key = (self.fps, self.resolution)
+        key = (self.fps, self.resolution, self.capture)
 
         if key in self.encoder_choices:
             return self.encoder_choices[key]
 
         self.status.setText("● CHECKING GRAPHICS CARD...")
         self.status.repaint()
+
+        # If the newer capture method fails here, use the old one.
+        if self.capture == "ddagrab" and not self.encoder_works(
+            "libx264", ENCODERS["libx264"][1]
+        ):
+            self.capture = "gdigrab"
+            key = (self.fps, self.resolution, self.capture)
+
         choice = "libx264"
 
         for name, (_, options) in ENCODERS.items():
             if name == "libx264" or name in self.failed_encoders:
                 continue
 
-            # Record a few real frames. This fails if the PC does not
-            # have that card, or the card can't handle this size.
-            try:
-                result = subprocess.run(
-                    [
-                        FFMPEG, "-y",
-                        "-f", "gdigrab",
-                        "-framerate", str(self.fps),
-                        "-i", "desktop",
-                        "-frames:v", "10",
-                        "-vf", self.screen_filter(),
-                        "-c:v", name,
-                        *options,
-                        "-f", "null", "-",
-                    ],
-                    capture_output=True,
-                    timeout=10,
-                    creationflags=NO_CONSOLE,
-                )
-
-            except (OSError, subprocess.TimeoutExpired):
-                continue
-
-            if result.returncode == 0:
+            if self.encoder_works(name, options):
                 choice = name
                 break
 
         self.encoder_choices[key] = choice
         return choice
 
-    def start_buffer(self):
+    def start_buffer(self, keep_existing=False):
 
         if self.process is not None:
             self.stop_buffer()
             return
 
-        if not self.keep_buffer:
+        if not (self.keep_buffer or keep_existing):
             self.clear_buffer_files()
 
         self.encoder = self.choose_encoder()
@@ -2115,7 +2141,9 @@ class Screenback(QWidget):
         )
         folder.mkdir()
         session = Session(folder, self.footage_range()[1])
-        session.video_format = [self.fps, self.resolution, self.encoder]
+        session.video_format = [
+            self.fps, self.resolution, self.encoder, self.capture
+        ]
 
         command = [
             FFMPEG,
@@ -2123,9 +2151,7 @@ class Screenback(QWidget):
             "-nostats",
             "-stats_period", "0.1",
             "-progress", "pipe:1",
-            "-f", "gdigrab",
-            "-framerate", str(self.fps),
-            "-i", "desktop",
+            *self.capture_input(),
             "-an",
             "-vf", self.screen_filter(),
             "-c:v", self.encoder,
@@ -2196,6 +2222,8 @@ class Screenback(QWidget):
 
             self.status.setText(
                 "● BUFFER RECORDING"
+                + (" (NEW CAPTURE)" if self.capture == "ddagrab"
+                   else " (OLD CAPTURE)")
             )
             self.update_summary()
 
@@ -2376,7 +2404,19 @@ class Screenback(QWidget):
             if ran_for < 15 and self.encoder != "libx264":
                 self.failed_encoders.add(self.encoder)
                 self.encoder_choices.clear()
-                self.start_buffer()
+                self.start_buffer(keep_existing=True)
+                return
+
+            if self.capture == "ddagrab":
+                # It stops when the screen changes (resolution, a
+                # Windows permission prompt, some full-screen games).
+                # Start again; if it fails at once, use the old method.
+                self.quick_stops = self.quick_stops + 1 if ran_for < 15 else 0
+
+                if self.quick_stops >= 3:
+                    self.capture = "gdigrab"
+
+                self.start_buffer(keep_existing=True)
                 return
 
             self.status.setText(
